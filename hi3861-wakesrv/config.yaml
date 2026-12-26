@@ -1,5 +1,5 @@
 name: Hi3861L wake server
-version: "0.2.0"
+version: "0.2.1"
 slug: hi3861_wakesrv
 description: Local keepalive and wake server for Hi3861L battery cameras, no cloud
 url: https://github.com/jake5253/hi3861-wakesrv

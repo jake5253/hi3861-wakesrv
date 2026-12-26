@@ -1,26 +1,18 @@
-# hi3861-wakesrv with its own address on the LAN (macvlan). The Hi3861L keeps
-# for itself all traffic from its keepalive server's address, so the server
-# should not share an address with anything that talks to the camera.
-#
-# Set parent, subnet, gateway and ipv4_address for your network, and a token.
-# Note: with macvlan the Docker host itself cannot reach the container's
-# address; call the control API from another machine (or Home Assistant).
+# hi3861-wakesrv with host networking: the chip connects to 18675/tcp+udp on
+# this host and takes config replies only from 9263/udp. The control API
+# stays on the host's loopback:
+#   GET  http://127.0.0.1:8763/status
+#   POST http://127.0.0.1:8763/wake/<camera ip|any>
 services:
   hi3861-wakesrv:
     build: .
+    image: hi3861-wakesrv:local
+    container_name: hi3861-wakesrv
     restart: unless-stopped
-    environment:
-      HI3861_WAKESRV_TOKEN: change-me
-    networks:
-      cam:
-        ipv4_address: 192.168.1.250
-
-networks:
-  cam:
-    driver: macvlan
-    driver_opts:
-      parent: eth0
-    ipam:
-      config:
-        - subnet: 192.168.1.0/24
-          gateway: 192.168.1.1
+    network_mode: host
+    # Add "--bind", "<address>" to use one address only.
+    command: ["--control", "127.0.0.1:8763"]
+    # environment:
+    #   HI3861_WAKESRV_TOKEN: change-me
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"

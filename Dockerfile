@@ -7,4 +7,4 @@ USER nobody
 # 18675/tcp keepalive link, 18675/udp + 9263/udp config step, 8763/tcp control
 EXPOSE 18675/tcp 18675/udp 9263/udp 8763/tcp
 ENTRYPOINT ["hi3861-wakesrv"]
-CMD ["--bind", "0.0.0.0", "--control", "0.0.0.0:8763"]
+CMD ["--control", "127.0.0.1:8763"]
