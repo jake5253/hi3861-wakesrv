@@ -18,8 +18,9 @@ Every keepalive must be acked (the chip drops the link after three unacked
 ones). The wake payload is {"attach":{"awaken_type":1}}.
 
 Optional: the UDP config step (port 9263), where a chip without a server asks
-{"action":"conf",...} and gets {"contact":{"ip":..,"port":..}}. Not needed
-when the server is set with `hi3861ctl keepalive`.
+{"action":"conf",...} and gets the keepalive server in "contact" (plus host, dns and dnssvr, as the Meari
+reply has them). With `hi3861ctl keepalive` the chip sends this request to
+the host and port given there, so run --conf-port on the same port.
 
 The chip keeps for itself all traffic from its keepalive server's address, so
 run this on an address the T31 itself never talks to.
@@ -182,11 +183,15 @@ class Server:
 class ConfProtocol(asyncio.DatagramProtocol):
     """UDP config step: tell a chip which keepalive server to use."""
 
-    def __init__(self, args):
-        self.args = args
+    reply_transport = None      # replies leave from the first --conf-port
+
+    def __init__(self, args, first=False):
+        self.args, self.first = args, first
 
     def connection_made(self, transport):
         self.transport = transport
+        if self.first:
+            ConfProtocol.reply_transport = transport
 
     def datagram_received(self, data, addr):
         frames, _ = parse(data)
@@ -194,8 +199,15 @@ class ConfProtocol(asyncio.DatagramProtocol):
             if (cmd, b4[0]) != CONF_CMD:
                 continue
             log(f"chip {addr[0]}: config request ({len(payload)} bytes)")
-            reply = {"contact": {"ip": self.args.contact_ip, "port": self.args.port}}
-            self.transport.sendto(frame(DIR_SRV_CONF, ROLE_REPLY, CONF_CMD[0], reply,
+            ip = self.args.contact_ip
+            # The Meari reply as kmcloud sends it: addresses point here, the
+            # two host names are Meari's own.
+            reply = {"contact": {"ip": ip, "port": self.args.port},
+                     "host": "natsvreuce16.mearicloud.com",
+                     "dns": {"ip": ip, "port": 18671},
+                     "dnssvr": {"ip": ip, "port": 9265},
+                     "dnssvr_host": "euce.mearicloud.com"}
+            (ConfProtocol.reply_transport or self.transport).sendto(frame(DIR_SRV_CONF, ROLE_REPLY, CONF_CMD[0], reply,
                                         b4=(CONF_CMD[1], 0xE6)), addr)
 
 
@@ -216,8 +228,9 @@ async def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--bind", default="0.0.0.0", help="address for the chip link")
     ap.add_argument("--port", type=int, default=18675, help="TCP keepalive port")
-    ap.add_argument("--conf-port", type=int, default=0,
-                    help="also answer UDP config requests on this port (stock: 9263)")
+    ap.add_argument("--conf-port", type=int, action="append", default=[],
+                    help="answer UDP config requests on this port (repeatable); "
+                    "replies leave from the first one (stock: 9263)")
     ap.add_argument("--contact-ip", help="address given in config replies "
                     "(default: --bind)")
     ap.add_argument("--control", default="127.0.0.1:8763", help="HTTP control address")
@@ -234,11 +247,11 @@ async def main():
     host, port = args.control.rsplit(":", 1)
     ctl_srv = await asyncio.start_server(srv.on_control, host, int(port))
     log(f"keepalive server on {args.bind}:{args.port}, control on http://{args.control}")
-    if args.conf_port:
-        loop = asyncio.get_running_loop()
-        await loop.create_datagram_endpoint(lambda: ConfProtocol(args),
-                                            local_addr=(args.bind, args.conf_port))
-        log(f"config responder on udp {args.bind}:{args.conf_port}")
+    loop = asyncio.get_running_loop()
+    for i, cp in enumerate(args.conf_port):
+        await loop.create_datagram_endpoint(lambda first=(i == 0): ConfProtocol(args, first),
+                                            local_addr=(args.bind, cp))
+        log(f"config responder on udp {args.bind}:{cp}" + (" (replies from here)" if i == 0 else ""))
     async with chip_srv, ctl_srv:
         await asyncio.gather(chip_srv.serve_forever(), ctl_srv.serve_forever())
 

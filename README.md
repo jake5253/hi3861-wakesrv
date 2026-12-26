@@ -22,7 +22,7 @@ hi3861ctl keepalive 10.77.0.2 18675 30     # host, port, keepalive interval in s
 Run the server on that address:
 
 ```sh
-./hi3861-wakesrv.py --bind 10.77.0.2
+./hi3861-wakesrv.py --bind 10.77.0.2 --conf-port 9263 --conf-port 18675
 curl -s http://127.0.0.1:8763/status
 curl -s -X POST http://127.0.0.1:8763/wake/any
 ```
@@ -40,12 +40,13 @@ keepalive ack: e6 a5 b2 d0 d1 e6 00 00 00 9d
 
 ## Why
 
-The goal is a battery camera that sleeps like stock and can be woken from home, with no cloud. The protocol was documented by the KM03 project (jonathan-gtd/km-cameras, `docs/km03-keepalive.md`); this is an independent implementation from that description.
+The goal is a battery camera that sleeps like stock and can be woken from home, with no cloud. The protocol was documented by the KM03 project (jonathan-gtd/km-cameras, `docs/km03-keepalive.md`); this is an independent implementation from that description, with the frame bytes checked against their kmcloud server.
 
 Things to know:
 
 - **Dedicated address.** The chip keeps every packet from its keepalive server's IP for itself and does not pass it to the T31. Run the server on an address the camera's Linux side never talks to, e.g. a second IP on the host.
+- **Config step (CONFIRMED on the ANRAN C2, 2026-12-26).** After `hi3861ctl keepalive`, the chip first sends a UDP config request to `<host>:18675`. It accepts the reply only when it comes from **source port 9263**; a reply from any other port is passed to the camera's Linux side and ignored. So listen on 18675 and reply from 9263: `--conf-port 9263 --conf-port 18675` (replies leave from the first). Then the chip opens TCP to the `contact` address.
 - **Ack every keepalive.** After three unacked keepalives the chip drops the link.
-- **Confidence.** The framing is PROBABLE: it comes from KM03's notes and matches the keepalive block that ppsapp sends to the chip (command 0x14). Whether the chip needs a real cloud device ID in that block is UNKNOWN until tested on the camera.
+- **Confidence.** All of it is CONFIRMED on the ANRAN C2. The config reply, keepalives and ack work, and so does the wake: with the T31 awake it arrives as chip event 0x25, and from standby (hi3861ctl `standby`) it powers the T31 on (wake reason 0x08), with SSH back after about 25 s. The chip holds the link while the T31 is off. No cloud device ID is needed (the chip sends `"uuid":""`).
 
 Python 3.8+, standard library only. MIT licence.
