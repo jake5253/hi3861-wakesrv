@@ -17,10 +17,10 @@ jonathan-gtd/km-cameras; written independently here):
 Every keepalive must be acked (the chip drops the link after three unacked
 ones). The wake payload is {"attach":{"awaken_type":1}}.
 
-Optional: the UDP config step (port 9263), where a chip without a server asks
-{"action":"conf",...} and gets the keepalive server in "contact" (plus host, dns and dnssvr, as the Meari
-reply has them). With `hi3861ctl keepalive` the chip sends this request to
-the host and port given there, so run --conf-port on the same port.
+Before the TCP link, the chip asks for its server over UDP: it sends
+{"action":"conf",...} to the host from `hi3861ctl keepalive` on port 18675,
+and takes the reply ({"contact": ...} plus Meari's host, dns and dnssvr
+keys) only from source port 9263. Both config ports are on by default.
 
 The chip keeps for itself all traffic from its keepalive server's address, so
 run this on an address the T31 itself never talks to.
@@ -28,7 +28,10 @@ run this on an address the T31 itself never talks to.
 
 import argparse
 import asyncio
+import hmac
 import json
+import os
+import socket
 import sys
 import time
 
@@ -158,14 +161,23 @@ class Server:
             else round(now - c.last_wake_reply),
         } for c in self.chips.values()]}
 
-    # --- control (HTTP on loopback) ---
+    # --- control (HTTP) ---
     async def on_control(self, reader, writer):
         try:
             line = (await reader.readline()).decode("latin-1").split()
-            while (await reader.readline()) not in (b"\r\n", b"\n", b""):
-                pass
+            auth = ""
+            while True:
+                h = await reader.readline()
+                if h in (b"\r\n", b"\n", b""):
+                    break
+                k, _, v = h.decode("latin-1").partition(":")
+                if k.strip().lower() == "authorization":
+                    auth = v.strip()
             method, path = (line + ["", ""])[:2]
-            if method == "GET" and path == "/status":
+            token = self.args.token
+            if token and not hmac.compare_digest(auth.encode(), f"Bearer {token}".encode()):
+                code, body = 401, {"error": "missing or wrong token"}
+            elif method == "GET" and path == "/status":
                 code, body = 200, self.status()
             elif method == "POST" and path.startswith("/wake/"):
                 woke = self.wake(path[len("/wake/"):] or "any")
@@ -173,7 +185,8 @@ class Server:
             else:
                 code, body = 404, {"error": "GET /status, POST /wake/<ip|uuid|any>"}
             data = (json.dumps(body, indent=1) + "\n").encode()
-            writer.write(f"HTTP/1.0 {code} OK\r\nContent-Type: application/json\r\n"
+            reason = {200: "OK", 401: "Unauthorized", 404: "Not Found"}[code]
+            writer.write(f"HTTP/1.0 {code} {reason}\r\nContent-Type: application/json\r\n"
                          f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
             await writer.drain()
         finally:
@@ -199,7 +212,7 @@ class ConfProtocol(asyncio.DatagramProtocol):
             if (cmd, b4[0]) != CONF_CMD:
                 continue
             log(f"chip {addr[0]}: config request ({len(payload)} bytes)")
-            ip = self.args.contact_ip
+            ip = self.args.contact_ip or local_ip_for(addr[0])
             # The Meari reply as kmcloud sends it: addresses point here, the
             # two host names are Meari's own.
             reply = {"contact": {"ip": ip, "port": self.args.port},
@@ -209,6 +222,13 @@ class ConfProtocol(asyncio.DatagramProtocol):
                      "dnssvr_host": "euce.mearicloud.com"}
             (ConfProtocol.reply_transport or self.transport).sendto(frame(DIR_SRV_CONF, ROLE_REPLY, CONF_CMD[0], reply,
                                         b4=(CONF_CMD[1], 0xE6)), addr)
+
+
+def local_ip_for(peer):
+    """This host's address on the route to peer (no packet is sent)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((peer, 9))
+        return s.getsockname()[0]
 
 
 def self_test():
@@ -221,6 +241,7 @@ def self_test():
     assert frames[0][2] == CMD_KEEPALIVE and frames[1][0] == DIR_SRV
     wake = frame(DIR_SRV, ROLE_REQ, CMD_WAKE, WAKE_JSON)
     assert parse(wake)[0][0][4] == b'{"attach":{"awaken_type":1}}'
+    assert local_ip_for("127.0.0.1") == "127.0.0.1"
     print("self-test OK")
 
 
@@ -230,23 +251,31 @@ async def main():
     ap.add_argument("--port", type=int, default=18675, help="TCP keepalive port")
     ap.add_argument("--conf-port", type=int, action="append", default=[],
                     help="answer UDP config requests on this port (repeatable); "
-                    "replies leave from the first one (stock: 9263)")
-    ap.add_argument("--contact-ip", help="address given in config replies "
-                    "(default: --bind)")
+                    "replies leave from the first one (default: 9263 and --port; "
+                    "the chip asks on --port and takes replies only from 9263)")
+    ap.add_argument("--contact-ip", help="keepalive address given in config replies "
+                    "(default: --bind, or with 0.0.0.0 this host's address on the "
+                    "route to the chip)")
     ap.add_argument("--control", default="127.0.0.1:8763", help="HTTP control address")
+    ap.add_argument("--token", default=os.environ.get("HI3861_WAKESRV_TOKEN", ""),
+                    help="require 'Authorization: Bearer <token>' on the control API "
+                    "(default: $HI3861_WAKESRV_TOKEN; empty = no token)")
     ap.add_argument("-v", "--verbose", action="store_true", help="hex-dump received data")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         self_test()
         return
-    args.contact_ip = args.contact_ip or args.bind
+    if args.bind != "0.0.0.0":
+        args.contact_ip = args.contact_ip or args.bind
+    args.conf_port = args.conf_port or [9263, args.port]
 
     srv = Server(args)
     chip_srv = await asyncio.start_server(srv.on_chip, args.bind, args.port)
     host, port = args.control.rsplit(":", 1)
     ctl_srv = await asyncio.start_server(srv.on_control, host, int(port))
-    log(f"keepalive server on {args.bind}:{args.port}, control on http://{args.control}")
+    log(f"keepalive server on {args.bind}:{args.port}, control on http://{args.control}"
+        + (" (token required)" if args.token else ""))
     loop = asyncio.get_running_loop()
     for i, cp in enumerate(args.conf_port):
         await loop.create_datagram_endpoint(lambda first=(i == 0): ConfProtocol(args, first),

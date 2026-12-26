@@ -1,0 +1,29 @@
+name: Hi3861L wake server
+version: "0.2.0"
+slug: hi3861_wakesrv
+description: Local keepalive and wake server for Hi3861L battery cameras, no cloud
+url: https://github.com/jake5253/hi3861-wakesrv
+arch:
+  - aarch64
+  - amd64
+  - armv7
+  - armhf
+  - i386
+startup: services
+boot: auto
+init: false
+# The chip connects to a fixed port and wants config replies from UDP 9263,
+# so the add-on uses the host's network directly (no port mapping).
+host_network: true
+options:
+  bind: ""
+  keepalive_port: 18675
+  control_port: 8763
+  token: ""
+  verbose: false
+schema:
+  bind: str?
+  keepalive_port: port
+  control_port: port
+  token: password?
+  verbose: bool
